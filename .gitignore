@@ -1,0 +1,13 @@
+.env
+.spotdl-sync/
+*.sync.spotdl
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.opus
+*.wav
+.venv/
+__pycache__/
+*.log
+.DS_Store
