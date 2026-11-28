@@ -301,7 +301,6 @@ sync_one() {
   local output_template="$DEST_DIR/$slug/$FILENAME_TEMPLATE"
   local common_args=(
     --output "$output_template"
-    --sync-without-deleting
   )
 
   if [ "${#EXTRA_SPOTDL_ARGS[@]}" -gt 0 ]; then

@@ -1,13 +1,13 @@
 # flashdrive-sync
 
-A lightweight Bash wrapper around [`spotdl`](https://github.com/spotDL/spotify-downloader) (`--sync-without-deleting`) to sync multiple public Spotify playlists into separate `<slug>` subfolders on a USB flash drive or any local directory, keeping previously downloaded tracks even if they are removed from the playlist on Spotify.
+A lightweight Bash wrapper around [`spotdl`](https://github.com/spotDL/spotify-downloader) (`spotdl sync`) to mirror multiple public Spotify playlists into separate `<slug>` subfolders on a USB flash drive or any local directory, downloading newly added tracks and deleting tracks that are removed from the playlist on Spotify.
 
 ---
 
 ## Features
 
 - Syncs multiple Spotify playlists into `<dest_dir>/<slug>/` subfolders (`{artist} - {title}.{output-ext}` by default).
-- Uses `--sync-without-deleting` so previously downloaded songs are never deleted when removed upstream.
+- Mirrors playlist removals using `spotdl sync` (tracks removed from the Spotify playlist are deleted from `<dest_dir>/<slug>/` on the next sync; pass `-- --sync-without-deleting` if you ever want to keep them).
 - Stores portable sync state inside `<dest_dir>/.spotdl-sync/<slug>.sync.spotdl`.
 - Handles `spotdl` 4.x's `--save-file` quirk automatically (passes `--save-file` on initial registration, omits it on subsequent syncs).
 - Continues batch syncing remaining playlists if one fails, reporting all failures at the end.

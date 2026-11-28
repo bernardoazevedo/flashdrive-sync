@@ -114,7 +114,10 @@ echo "6. Initial register & sync passes --save-file..."
 first_call="$(tail -n 1 "$MOCK_LOG")"
 assert_contains "$first_call" '"--save-file"' "initial sync must include --save-file"
 assert_contains "$first_call" "$DEST_DIR/rock/{artist} - {title}.{output-ext}" "output template must target slug folder"
-assert_contains "$first_call" '"--sync-without-deleting"' "must pass --sync-without-deleting"
+if [[ "$first_call" == *"--sync-without-deleting"* ]]; then
+  echo "FAIL: must not pass --sync-without-deleting by default ($first_call)" >&2
+  exit 1
+fi
 assert_contains "$first_call" '"--threads", "8"' "must forward extra spotdl args"
 [ -f "$DEST_DIR/.spotdl-sync/rock.sync.spotdl" ] || { echo "FAIL: rock.sync.spotdl not created" >&2; exit 1; }
 
