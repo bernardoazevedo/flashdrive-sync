@@ -10,6 +10,7 @@ VENV_DIR=""
 FILENAME_TEMPLATE="$DEFAULT_TEMPLATE"
 REQUIRE_MOUNT=0
 MODE="sync"
+MODE_EXPLICIT=0
 SET_URL_FLAG=0
 REMOVE_SLUG=""
 PYTHON_BIN=""
@@ -22,6 +23,7 @@ usage() {
 Usage:
   flashdrive-sync -d <dest_dir> [options] <slug> <spotify_playlist_url> [-- <spotdl_args>...]
   flashdrive-sync -d <dest_dir> [options] <slug> [-- <spotdl_args>...]
+  flashdrive-sync -d <dest_dir> [options] --all [-- <spotdl_args>...]
   flashdrive-sync -d <dest_dir> [options] [-- <spotdl_args>...]
   flashdrive-sync -d <dest_dir> [options] --list
   flashdrive-sync -d <dest_dir> [options] --set-url <slug> <spotify_playlist_url>
@@ -34,6 +36,7 @@ Options:
       --template <fmt>  Filename template inside <dest_dir>/<slug>/
                         (default: "$DEFAULT_TEMPLATE")
       --require-mount   Require <dest_dir> to reside on a non-root mounted filesystem
+  -a, --all             Sync all registered playlists one by one
   -l, --list            List registered playlists
       --set-url         Update the Spotify URL for an existing <slug>
       --remove <slug>   Remove playlist registration (.sync.spotdl; keeps audio files)
@@ -45,6 +48,15 @@ EOF
 die() {
   echo "Error: $*" >&2
   exit 1
+}
+
+set_mode() {
+  local new_mode="$1"
+  if [ "$MODE_EXPLICIT" -eq 1 ] && [ "$MODE" != "$new_mode" ]; then
+    die "Conflicting mode flags: cannot combine '--$MODE' with '--$new_mode'."
+  fi
+  MODE="$new_mode"
+  MODE_EXPLICIT=1
 }
 
 parse_args() {
@@ -84,23 +96,27 @@ parse_args() {
         REQUIRE_MOUNT=1
         shift
         ;;
+      -a|--all)
+        set_mode "all"
+        shift
+        ;;
       -l|--list)
-        MODE="list"
+        set_mode "list"
         shift
         ;;
       --set-url)
-        MODE="set-url"
+        set_mode "set-url"
         SET_URL_FLAG=1
         shift
         ;;
       --remove)
         [ "$#" -ge 2 ] || die "Missing slug for --remove."
-        MODE="remove"
+        set_mode "remove"
         REMOVE_SLUG="$2"
         shift 2
         ;;
       --remove=*)
-        MODE="remove"
+        set_mode "remove"
         REMOVE_SLUG="${1#*=}"
         shift
         ;;
@@ -333,6 +349,35 @@ sync_one() {
   fi
 }
 
+sync_all() {
+  local sync_dir="$DEST_DIR/.spotdl-sync"
+  mkdir -p "$sync_dir"
+
+  shopt -s nullglob
+  local sync_files=("$sync_dir"/*.sync.spotdl)
+  shopt -u nullglob
+
+  if [ "${#sync_files[@]}" -eq 0 ]; then
+    echo "No playlists registered yet in '$sync_dir'." >&2
+    usage 1
+  fi
+
+  local failed=()
+  local file base slug
+  for file in "${sync_files[@]}"; do
+    base="$(basename "$file")"
+    slug="${base%.sync.spotdl}"
+    if ! sync_one "$slug"; then
+      failed+=("$slug")
+      echo "Warning: failed to sync '$slug'." >&2
+    fi
+  done
+
+  if [ "${#failed[@]}" -gt 0 ]; then
+    die "Failed to sync playlist(s): ${failed[*]}"
+  fi
+}
+
 main() {
   parse_args "$@"
   check_destination
@@ -353,14 +398,19 @@ main() {
       set_playlist_url "${POSITIONAL_ARGS[0]}" "${POSITIONAL_ARGS[1]}"
       return 0
       ;;
+    all)
+      [ "${#POSITIONAL_ARGS[@]}" -eq 0 ] || usage 1
+      resolve_spotdl
+      check_ffmpeg
+      sync_all
+      ;;
     sync)
       if [ "$SET_URL_FLAG" -eq 1 ]; then
         usage 1
       fi
       resolve_spotdl
       check_ffmpeg
-      local sync_dir="$DEST_DIR/.spotdl-sync"
-      mkdir -p "$sync_dir"
+      mkdir -p "$DEST_DIR/.spotdl-sync"
 
       case "${#POSITIONAL_ARGS[@]}" in
         2)
@@ -370,29 +420,7 @@ main() {
           sync_one "${POSITIONAL_ARGS[0]}"
           ;;
         0)
-          shopt -s nullglob
-          local sync_files=("$sync_dir"/*.sync.spotdl)
-          shopt -u nullglob
-
-          if [ "${#sync_files[@]}" -eq 0 ]; then
-            echo "No playlists registered yet in '$sync_dir'." >&2
-            usage 1
-          fi
-
-          local failed=()
-          local file base slug
-          for file in "${sync_files[@]}"; do
-            base="$(basename "$file")"
-            slug="${base%.sync.spotdl}"
-            if ! sync_one "$slug"; then
-              failed+=("$slug")
-              echo "Warning: failed to sync '$slug'." >&2
-            fi
-          done
-
-          if [ "${#failed[@]}" -gt 0 ]; then
-            die "Failed to sync playlist(s): ${failed[*]}"
-          fi
+          sync_all
           ;;
         *)
           usage 1

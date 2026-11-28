@@ -145,15 +145,35 @@ echo "10. --set-url updates URL..."
 list_out="$("$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" --list)"
 assert_eq $'rock\thttps://open.spotify.com/playlist/rock999' "$list_out" "--set-url update"
 
-echo "11. Batch sync continues after one failure..."
+echo "11. --all syncs all playlists sequentially and continues after one failure..."
 "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" jazz "https://open.spotify.com/playlist/jazz123" >/dev/null
 : >"$MOCK_LOG"
-if MOCK_FAIL_ON="jazz.sync.spotdl" "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" >/dev/null 2>&1; then
-  echo "FAIL: expected batch sync to exit non-zero when one playlist fails" >&2
+"$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" --all >/dev/null
+call_count="$(wc -l <"$MOCK_LOG")"
+assert_eq "2" "$call_count" "--all must sync every registered playlist"
+
+: >"$MOCK_LOG"
+"$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" >/dev/null
+call_count="$(wc -l <"$MOCK_LOG")"
+assert_eq "2" "$call_count" "default 0-arg sync must still sync every registered playlist"
+
+: >"$MOCK_LOG"
+if MOCK_FAIL_ON="jazz.sync.spotdl" "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" -a >/dev/null 2>&1; then
+  echo "FAIL: expected -a batch sync to exit non-zero when one playlist fails" >&2
   exit 1
 fi
 call_count="$(wc -l <"$MOCK_LOG")"
-assert_eq "2" "$call_count" "batch sync must still attempt all playlists"
+assert_eq "2" "$call_count" "-a batch sync must still attempt all playlists"
+
+if "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" --all rock >/dev/null 2>&1; then
+  echo "FAIL: expected --all with extra positional arg to fail" >&2
+  exit 1
+fi
+
+if "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" --all --list >/dev/null 2>&1; then
+  echo "FAIL: expected conflicting --all and --list flags to fail" >&2
+  exit 1
+fi
 
 echo "12. --remove removes registration while keeping audio files..."
 mkdir -p "$DEST_DIR/jazz"

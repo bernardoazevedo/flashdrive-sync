@@ -90,8 +90,12 @@ flashdrive-sync -d "/media/$USER/MY_USB" roadtrip
 ### Sync all registered playlists
 
 ```bash
-flashdrive-sync -d "/media/$USER/MY_USB"
+flashdrive-sync -d "/media/$USER/MY_USB" --all
+# or short form:
+flashdrive-sync -d "/media/$USER/MY_USB" -a
 ```
+
+Runs the sync command sequentially (one by one) for every playlist registered in `<dest_dir>/.spotdl-sync/*.sync.spotdl` (also works without `--all` when no `<slug>` is provided).
 
 ### List registered playlists
 
