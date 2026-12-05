@@ -11,7 +11,7 @@ A lightweight Bash wrapper around [`spotdl`](https://github.com/spotDL/spotify-d
 - Stores portable sync state inside `<dest_dir>/.spotdl-sync/<slug>.sync.spotdl`.
 - Handles `spotdl` 4.x's `--save-file` quirk automatically (passes `--save-file` on initial registration, omits it on subsequent syncs).
 - Continues batch syncing remaining playlists if one fails, reporting all failures at the end.
-- Supports `--list`, `--set-url`, `--remove`, custom `--template`, optional `--require-mount` check, and forwarding extra flags to `spotdl` after `--`.
+- Supports `--list`, `--rename`, `--set-url`, `--remove`, custom `--template`, optional `--require-mount` check, and forwarding extra flags to `spotdl` after `--`.
 
 ---
 
@@ -103,9 +103,12 @@ Runs the sync command sequentially (one by one) for every playlist registered in
 flashdrive-sync -d "/media/$USER/MY_USB" --list
 ```
 
-### Update a playlist URL or remove a registration
+### Rename, update URL, or remove a registration
 
 ```bash
+# Rename a playlist slug and its subfolder without re-downloading tracks
+flashdrive-sync -d "/media/$USER/MY_USB" --rename roadtrip chill-drive
+
 # Point an existing slug to a different Spotify playlist URL
 flashdrive-sync -d "/media/$USER/MY_USB" --set-url roadtrip "https://open.spotify.com/playlist/NEW_PLAYLIST_ID"
 

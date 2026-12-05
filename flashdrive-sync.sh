@@ -26,6 +26,7 @@ Usage:
   flashdrive-sync -d <dest_dir> [options] --all [-- <spotdl_args>...]
   flashdrive-sync -d <dest_dir> [options] [-- <spotdl_args>...]
   flashdrive-sync -d <dest_dir> [options] --list
+  flashdrive-sync -d <dest_dir> [options] --rename <old_slug> <new_slug>
   flashdrive-sync -d <dest_dir> [options] --set-url <slug> <spotify_playlist_url>
   flashdrive-sync -d <dest_dir> [options] --remove <slug>
   flashdrive-sync --help
@@ -38,6 +39,7 @@ Options:
       --require-mount   Require <dest_dir> to reside on a non-root mounted filesystem
   -a, --all             Sync all registered playlists one by one
   -l, --list            List registered playlists
+      --rename          Rename a playlist slug and its subfolder (<old_slug> <new_slug>)
       --set-url         Update the Spotify URL for an existing <slug>
       --remove <slug>   Remove playlist registration (.sync.spotdl; keeps audio files)
   -h, --help            Show this help message
@@ -102,6 +104,10 @@ parse_args() {
         ;;
       -l|--list)
         set_mode "list"
+        shift
+        ;;
+      --rename)
+        set_mode "rename"
         shift
         ;;
       --set-url)
@@ -266,6 +272,42 @@ remove_playlist() {
   echo "Removed registration for '$slug' ('$sync_file'). Audio files in '$DEST_DIR/$slug' were kept."
 }
 
+rename_playlist() {
+  local old_slug="$1"
+  local new_slug="$2"
+  local sync_dir="$DEST_DIR/.spotdl-sync"
+  local old_sync_file="$sync_dir/${old_slug}.sync.spotdl"
+  local new_sync_file="$sync_dir/${new_slug}.sync.spotdl"
+  local old_dir="$DEST_DIR/$old_slug"
+  local new_dir="$DEST_DIR/$new_slug"
+
+  validate_slug "$old_slug"
+  validate_slug "$new_slug"
+
+  if [ "$old_slug" = "$new_slug" ]; then
+    die "Old and new slug are the same: '$old_slug'."
+  fi
+
+  [ -f "$old_sync_file" ] || die "Playlist '$old_slug' is not registered (missing '$old_sync_file')."
+  [ ! -e "$new_sync_file" ] || die "Target slug '$new_slug' is already registered ('$new_sync_file')."
+  [ ! -e "$new_dir" ] || die "Target directory already exists: '$new_dir'."
+
+  local moved_dir=0
+  if [ -d "$old_dir" ]; then
+    mv "$old_dir" "$new_dir"
+    moved_dir=1
+  fi
+
+  if ! mv "$old_sync_file" "$new_sync_file"; then
+    if [ "$moved_dir" -eq 1 ] && [ -d "$new_dir" ] && [ ! -e "$old_dir" ]; then
+      mv "$new_dir" "$old_dir" || true
+    fi
+    die "Failed to rename '$old_sync_file' to '$new_sync_file'."
+  fi
+
+  echo "Renamed playlist '$old_slug' to '$new_slug'."
+}
+
 set_playlist_url() {
   local slug="$1"
   local new_url="$2"
@@ -391,6 +433,11 @@ main() {
     remove)
       [ "${#POSITIONAL_ARGS[@]}" -eq 0 ] || usage 1
       remove_playlist "$REMOVE_SLUG"
+      return 0
+      ;;
+    rename)
+      [ "${#POSITIONAL_ARGS[@]}" -eq 2 ] || usage 1
+      rename_playlist "${POSITIONAL_ARGS[0]}" "${POSITIONAL_ARGS[1]}"
       return 0
       ;;
     set-url)

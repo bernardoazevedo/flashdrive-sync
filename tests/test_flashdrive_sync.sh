@@ -182,4 +182,26 @@ touch "$DEST_DIR/jazz/Artist - Song.mp3"
 [ ! -f "$DEST_DIR/.spotdl-sync/jazz.sync.spotdl" ] || { echo "FAIL: jazz.sync.spotdl should be removed" >&2; exit 1; }
 [ -f "$DEST_DIR/jazz/Artist - Song.mp3" ] || { echo "FAIL: audio file should be kept" >&2; exit 1; }
 
+echo "13. --rename moves folder and .sync.spotdl cleanly..."
+mkdir -p "$DEST_DIR/rock"
+touch "$DEST_DIR/rock/Artist - Anthem.mp3"
+"$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" --rename rock classic-rock >/dev/null
+[ ! -d "$DEST_DIR/rock" ] || { echo "FAIL: old rock folder should be moved" >&2; exit 1; }
+[ ! -f "$DEST_DIR/.spotdl-sync/rock.sync.spotdl" ] || { echo "FAIL: old rock.sync.spotdl should be moved" >&2; exit 1; }
+[ -f "$DEST_DIR/classic-rock/Artist - Anthem.mp3" ] || { echo "FAIL: audio file should be in classic-rock" >&2; exit 1; }
+[ -f "$DEST_DIR/.spotdl-sync/classic-rock.sync.spotdl" ] || { echo "FAIL: classic-rock.sync.spotdl should exist" >&2; exit 1; }
+
+if "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" --rename classic-rock jazz >/dev/null 2>&1; then
+  echo "FAIL: expected --rename into existing target folder to fail" >&2
+  exit 1
+fi
+if "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" --rename classic-rock classic-rock >/dev/null 2>&1; then
+  echo "FAIL: expected --rename with identical slugs to fail" >&2
+  exit 1
+fi
+if "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" --rename missing other >/dev/null 2>&1; then
+  echo "FAIL: expected --rename of missing slug to fail" >&2
+  exit 1
+fi
+
 echo "All tests passed!"
