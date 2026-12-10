@@ -12,6 +12,7 @@ REQUIRE_MOUNT=0
 MODE="sync"
 MODE_EXPLICIT=0
 SET_URL_FLAG=0
+FULL_SYNC=0
 REMOVE_SLUG=""
 PYTHON_BIN=""
 EXTRA_SPOTDL_ARGS=()
@@ -37,6 +38,7 @@ Options:
       --template <fmt>  Filename template inside <dest_dir>/<slug>/
                         (default: "$DEFAULT_TEMPLATE")
       --require-mount   Require <dest_dir> to reside on a non-root mounted filesystem
+      --full-sync       Force full 'spotdl sync' instead of incremental diff check
   -a, --all             Sync all registered playlists one by one
   -l, --list            List registered playlists
       --rename          Rename a playlist slug and its subfolder (<old_slug> <new_slug>)
@@ -96,6 +98,10 @@ parse_args() {
         ;;
       --require-mount)
         REQUIRE_MOUNT=1
+        shift
+        ;;
+      --full-sync)
+        FULL_SYNC=1
         shift
         ;;
       -a|--all)
@@ -351,6 +357,221 @@ PY
   echo "Updated URL for '$slug' to '$new_url'."
 }
 
+incremental_sync_one() {
+  local slug="$1"
+  local sync_file="$2"
+  local output_template="$3"
+
+  local extra_args=()
+  if [ "${#EXTRA_SPOTDL_ARGS[@]}" -gt 0 ]; then
+    extra_args=("${EXTRA_SPOTDL_ARGS[@]}")
+  fi
+
+  local rc=0
+  "$PYTHON_BIN" - "$slug" "$sync_file" "$output_template" "${extra_args[@]}" <<'PY' || rc=$?
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+FALLBACK_CODE = 20
+
+slug = sys.argv[1]
+sync_file = sys.argv[2]
+output_template = sys.argv[3]
+extra_args = sys.argv[4:]
+
+try:
+    from spotdl.types.playlist import Playlist
+    from spotdl.types.song import Song
+    from spotdl.utils.arguments import parse_arguments
+    from spotdl.utils.config import create_settings, generate_initial_config
+    from spotdl.utils.formatter import create_file_name
+    from spotdl.utils.spotify import SpotifyClient
+except ImportError:
+    raise SystemExit(FALLBACK_CODE)
+
+try:
+    with open(sync_file, "r", encoding="utf-8") as fh:
+        sync_data = json.load(fh)
+except Exception:
+    raise SystemExit(FALLBACK_CODE)
+
+if (
+    not isinstance(sync_data, dict)
+    or sync_data.get("type") != "sync"
+    or not isinstance(sync_data.get("songs"), list)
+    or not isinstance(sync_data.get("query"), list)
+    or len(sync_data["query"]) != 1
+):
+    raise SystemExit(FALLBACK_CODE)
+
+playlist_url = str(sync_data["query"][0])
+if "spotify.com/playlist/" not in playlist_url and not playlist_url.startswith("spotify:playlist:"):
+    raise SystemExit(FALLBACK_CODE)
+
+if "{list-" in output_template:
+    raise SystemExit(FALLBACK_CODE)
+
+try:
+    generate_initial_config()
+    orig_argv = sys.argv
+    try:
+        sys.argv = ["spotdl", "sync", sync_file, "--output", output_template, *extra_args]
+        arguments = parse_arguments()
+        spotify_settings, downloader_settings, _ = create_settings(arguments)
+    finally:
+        sys.argv = orig_argv
+except SystemExit:
+    raise
+except Exception:
+    raise SystemExit(FALLBACK_CODE)
+
+if (
+    downloader_settings.get("m3u")
+    or downloader_settings.get("playlist_numbering")
+    or downloader_settings.get("ytm_data")
+    or downloader_settings.get("save_file")
+    or "{list-" in str(downloader_settings.get("output", ""))
+):
+    raise SystemExit(FALLBACK_CODE)
+
+try:
+    SpotifyClient.init(**spotify_settings)
+except Exception as exc:
+    # SpotifyClient raises if already initialized in the same process; ignore that case.
+    if "already initialized" not in str(exc).lower():
+        raise
+
+_, current_songs = Playlist.get_metadata(playlist_url)
+
+current_urls = []
+seen_current = set()
+for song in current_songs:
+    if song.url and song.url not in seen_current:
+        seen_current.add(song.url)
+        current_urls.append(song.url)
+
+old_entries = [e for e in sync_data["songs"] if isinstance(e, dict) and e.get("url")]
+old_by_url = {}
+for entry in old_entries:
+    old_by_url.setdefault(entry["url"], entry)
+
+removed_entries = [e for e in old_entries if e["url"] not in seen_current]
+added_urls = [u for u in current_urls if u not in old_by_url]
+
+missing_urls = []
+seen_missing = set()
+for entry in old_entries:
+    url = entry["url"]
+    if url not in seen_current or url in seen_missing:
+        continue
+    expected_path = create_file_name(
+        Song.from_dict(entry),
+        downloader_settings["output"],
+        downloader_settings["format"],
+        downloader_settings["restrict"],
+    )
+    if not expected_path.exists():
+        seen_missing.add(url)
+        missing_urls.append(url)
+
+if not removed_entries and not added_urls and not missing_urls:
+    print(f"Playlist '{slug}' is already up to date ({len(current_urls)} tracks).")
+    raise SystemExit(0)
+
+print(
+    f"Playlist '{slug}' changes: +{len(added_urls)} added, "
+    f"-{len(removed_entries)} removed, {len(missing_urls)} missing locally."
+)
+
+if not downloader_settings.get("sync_without_deleting"):
+    for entry in removed_entries:
+        old_path = create_file_name(
+            Song.from_dict(entry),
+            downloader_settings["output"],
+            downloader_settings["format"],
+            downloader_settings["restrict"],
+        )
+        if old_path.exists():
+            print(f"Deleting '{old_path}'")
+            old_path.unlink()
+        if downloader_settings.get("sync_remove_lrc"):
+            lrc_path = old_path.with_suffix(".lrc")
+            if lrc_path.exists():
+                lrc_path.unlink()
+
+new_by_url = {}
+if added_urls:
+    fd, tmp_new_path = tempfile.mkstemp(prefix=".tmp-new-", suffix=".spotdl")
+    os.close(fd)
+    try:
+        chunk_size = 100
+        for idx in range(0, len(added_urls), chunk_size):
+            chunk = added_urls[idx : idx + chunk_size]
+            cmd = [
+                "spotdl",
+                "download",
+                *chunk,
+                "--output",
+                output_template,
+                "--save-file",
+                tmp_new_path,
+                *extra_args,
+            ]
+            subprocess.run(cmd, check=True)
+            with open(tmp_new_path, "r", encoding="utf-8") as fh:
+                batch_songs = json.load(fh)
+            if isinstance(batch_songs, list):
+                for item in batch_songs:
+                    if isinstance(item, dict) and item.get("url"):
+                        new_by_url[item["url"]] = item
+    finally:
+        if os.path.exists(tmp_new_path):
+            os.unlink(tmp_new_path)
+
+if missing_urls:
+    chunk_size = 100
+    for idx in range(0, len(missing_urls), chunk_size):
+        chunk = missing_urls[idx : idx + chunk_size]
+        cmd = [
+            "spotdl",
+            "download",
+            *chunk,
+            "--output",
+            output_template,
+            *extra_args,
+        ]
+        subprocess.run(cmd, check=True)
+
+if added_urls or removed_entries:
+    updated_songs = []
+    for url in current_urls:
+        if url in old_by_url:
+            updated_songs.append(old_by_url[url])
+        elif url in new_by_url:
+            updated_songs.append(new_by_url[url])
+
+    updated_data = {
+        "type": "sync",
+        "query": sync_data["query"],
+        "songs": updated_songs,
+    }
+    parent_dir = os.path.dirname(sync_file)
+    fd, tmp_sync_path = tempfile.mkstemp(prefix=".tmp-", suffix=".sync.spotdl", dir=parent_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(updated_data, out, indent=4, ensure_ascii=False)
+        os.replace(tmp_sync_path, sync_file)
+    except Exception:
+        if os.path.exists(tmp_sync_path):
+            os.unlink(tmp_sync_path)
+        raise
+PY
+  return "$rc"
+}
+
 sync_one() {
   local slug="$1"
   local url="${2:-}"
@@ -379,6 +600,16 @@ sync_one() {
     fi
 
     echo "Syncing playlist '$slug'..."
+    if [ "$FULL_SYNC" -eq 0 ]; then
+      local inc_rc=0
+      incremental_sync_one "$slug" "$sync_file" "$output_template" || inc_rc=$?
+      if [ "$inc_rc" -eq 0 ]; then
+        return 0
+      elif [ "$inc_rc" -ne 20 ]; then
+        return "$inc_rc"
+      fi
+    fi
+
     # Omit --save-file when passing an existing .sync.spotdl file:
     # spotdl 4.x rejects --save-file alongside a .spotdl query and updates it in place.
     spotdl sync "$sync_file" "${common_args[@]}"

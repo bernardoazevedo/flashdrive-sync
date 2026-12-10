@@ -7,7 +7,8 @@ A lightweight Bash wrapper around [`spotdl`](https://github.com/spotDL/spotify-d
 ## Features
 
 - Syncs multiple Spotify playlists into `<dest_dir>/<slug>/` subfolders (`{artist} - {title}.{output-ext}` by default).
-- Mirrors playlist removals using `spotdl sync` (tracks removed from the Spotify playlist are deleted from `<dest_dir>/<slug>/` on the next sync; pass `-- --sync-without-deleting` if you ever want to keep them).
+- Fast incremental re-sync by default: fetches only the playlist's track list, compares it against `<slug>.sync.spotdl`, checks for missing local files, deletes removed tracks, and downloads only newly added or missing tracks (falling back to full `spotdl sync` when needed, or when `--full-sync` is passed).
+- Mirrors playlist removals (tracks removed from the Spotify playlist are deleted from `<dest_dir>/<slug>/` on the next sync; pass `-- --sync-without-deleting` if you ever want to keep them).
 - Stores portable sync state inside `<dest_dir>/.spotdl-sync/<slug>.sync.spotdl`.
 - Handles `spotdl` 4.x's `--save-file` quirk automatically (passes `--save-file` on initial registration, omits it on subsequent syncs).
 - Continues batch syncing remaining playlists if one fails, reporting all failures at the end.
@@ -121,6 +122,9 @@ flashdrive-sync -d "/media/$USER/MY_USB" --remove roadtrip
 ```bash
 # Require destination to live on a non-root mounted filesystem (useful for USB drives)
 flashdrive-sync -d "/media/$USER/MY_USB" --require-mount
+
+# Force a full 'spotdl sync' instead of the fast incremental diff check
+flashdrive-sync -d "/media/$USER/MY_USB" --full-sync roadtrip
 
 # Use a custom virtualenv or filename template
 flashdrive-sync -d "/media/$USER/MY_USB" --venv ~/venvs/spotdl-env --template "{artists} - {title}.{output-ext}"

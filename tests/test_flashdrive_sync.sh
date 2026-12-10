@@ -32,8 +32,41 @@ with open(log_path, "a", encoding="utf-8") as log:
     log.write(json.dumps(sys.argv[1:]) + "\n")
 
 args = sys.argv[1:]
-if len(args) < 2 or args[0] != "sync":
+if len(args) < 2 or args[0] not in ("sync", "download"):
     raise SystemExit(2)
+
+op = args[0]
+save_file = None
+if "--save-file" in args:
+    idx = args.index("--save-file")
+    save_file = args[idx + 1]
+
+if op == "download":
+    if save_file:
+        queries = []
+        i = 1
+        while i < len(args):
+            if args[i] in ("--output", "--save-file"):
+                i += 2
+            elif args[i].startswith("--"):
+                i += 1
+            else:
+                queries.append(args[i])
+                i += 1
+        songs = []
+        for u in queries:
+            tid = u.rsplit("/", 1)[-1]
+            songs.append({
+                "name": f"Track {tid}",
+                "artist": "Mock Artist",
+                "artists": ["Mock Artist"],
+                "url": u,
+                "song_id": tid,
+            })
+        os.makedirs(os.path.dirname(save_file), exist_ok=True)
+        with open(save_file, "w", encoding="utf-8") as fh:
+            json.dump(songs, fh)
+    raise SystemExit(0)
 
 query = args[1]
 save_file = None
@@ -203,5 +236,166 @@ if "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" --rename missing other >/dev/nul
   echo "FAIL: expected --rename of missing slug to fail" >&2
   exit 1
 fi
+
+echo "14. Incremental sync: up-to-date playlist skips spotdl..."
+MOCK_PY="$TMP_ROOT/mock-py"
+mkdir -p "$MOCK_PY/spotdl/types" "$MOCK_PY/spotdl/utils"
+touch "$MOCK_PY/spotdl/__init__.py" "$MOCK_PY/spotdl/types/__init__.py" "$MOCK_PY/spotdl/utils/__init__.py"
+
+cat >"$MOCK_PY/spotdl/types/song.py" <<'EOF'
+class Song:
+    def __init__(self, **kwargs):
+        self.__dict__.update(kwargs)
+        self.url = kwargs.get("url", "")
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(**data)
+EOF
+
+cat >"$MOCK_PY/spotdl/types/playlist.py" <<'EOF'
+import json, os
+from spotdl.types.song import Song
+
+class Playlist:
+    @staticmethod
+    def get_metadata(url):
+        items = json.loads(os.environ["MOCK_PLAYLIST_JSON"])
+        return {"name": "Mock"}, [Song(**item) for item in items]
+EOF
+
+cat >"$MOCK_PY/spotdl/utils/arguments.py" <<'EOF'
+import sys
+
+def parse_arguments():
+    args = sys.argv[1:]
+    out = ""
+    if "--output" in args:
+        out = args[args.index("--output") + 1]
+    return {
+        "output": out,
+        "sync_without_deleting": "--sync-without-deleting" in args,
+        "sync_remove_lrc": "--sync-remove-lrc" in args,
+    }
+EOF
+
+cat >"$MOCK_PY/spotdl/utils/config.py" <<'EOF'
+def generate_initial_config():
+    return None
+
+def create_settings(arguments):
+    spotify_settings = {"use_official_api": False}
+    downloader_settings = {
+        "output": arguments["output"],
+        "format": "mp3",
+        "restrict": None,
+        "sync_without_deleting": arguments["sync_without_deleting"],
+        "sync_remove_lrc": arguments["sync_remove_lrc"],
+        "m3u": None,
+        "playlist_numbering": False,
+        "ytm_data": False,
+        "save_file": None,
+    }
+    return spotify_settings, downloader_settings, {}
+EOF
+
+cat >"$MOCK_PY/spotdl/utils/formatter.py" <<'EOF'
+from pathlib import Path
+
+def create_file_name(song, template, file_extension, restrict=None):
+    rendered = (
+        template.replace("{artist}", getattr(song, "artist", "Artist"))
+        .replace("{title}", getattr(song, "name", "Title"))
+        .replace("{output-ext}", file_extension)
+    )
+    return Path(rendered)
+EOF
+
+cat >"$MOCK_PY/spotdl/utils/spotify.py" <<'EOF'
+class SpotifyClient:
+    @classmethod
+    def init(cls, **kwargs):
+        return cls()
+EOF
+
+INC_SLUG="inc-test"
+INC_SYNC="$DEST_DIR/.spotdl-sync/${INC_SLUG}.sync.spotdl"
+INC_DIR="$DEST_DIR/$INC_SLUG"
+mkdir -p "$INC_DIR"
+cat >"$INC_SYNC" <<'EOF'
+{
+  "type": "sync",
+  "query": ["https://open.spotify.com/playlist/inc123"],
+  "songs": [
+    {
+      "name": "Track t1",
+      "artist": "Mock Artist",
+      "artists": ["Mock Artist"],
+      "url": "https://open.spotify.com/track/t1",
+      "song_id": "t1"
+    },
+    {
+      "name": "Track t2",
+      "artist": "Mock Artist",
+      "artists": ["Mock Artist"],
+      "url": "https://open.spotify.com/track/t2",
+      "song_id": "t2"
+    }
+  ]
+}
+EOF
+touch "$INC_DIR/Mock Artist - Track t1.mp3" "$INC_DIR/Mock Artist - Track t2.mp3"
+
+export MOCK_PLAYLIST_JSON='[{"url":"https://open.spotify.com/track/t1"},{"url":"https://open.spotify.com/track/t2"}]'
+: >"$MOCK_LOG"
+PYTHONPATH="$MOCK_PY" "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" "$INC_SLUG" >/dev/null
+assert_eq "0" "$(wc -l <"$MOCK_LOG")" "up-to-date playlist must not invoke spotdl"
+
+echo "15. Incremental sync: missing local file downloads only missing track..."
+rm -f "$INC_DIR/Mock Artist - Track t2.mp3"
+: >"$MOCK_LOG"
+PYTHONPATH="$MOCK_PY" "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" "$INC_SLUG" >/dev/null
+assert_eq "1" "$(wc -l <"$MOCK_LOG")" "missing local file must invoke spotdl download once"
+dl_call="$(cat "$MOCK_LOG")"
+assert_contains "$dl_call" '"download"' "must call spotdl download"
+assert_contains "$dl_call" '"https://open.spotify.com/track/t2"' "must download missing track t2"
+if [[ "$dl_call" == *"track/t1"* ]]; then
+  echo "FAIL: must not re-download existing track t1 ($dl_call)" >&2
+  exit 1
+fi
+touch "$INC_DIR/Mock Artist - Track t2.mp3"
+
+echo "16. Incremental sync: added and removed tracks..."
+export MOCK_PLAYLIST_JSON='[{"url":"https://open.spotify.com/track/t2"},{"url":"https://open.spotify.com/track/t3"}]'
+: >"$MOCK_LOG"
+PYTHONPATH="$MOCK_PY" "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" "$INC_SLUG" >/dev/null
+assert_eq "1" "$(wc -l <"$MOCK_LOG")" "added track must invoke spotdl download once"
+dl_call="$(cat "$MOCK_LOG")"
+assert_contains "$dl_call" '"download"' "must call spotdl download for added track"
+assert_contains "$dl_call" '"https://open.spotify.com/track/t3"' "must download new track t3"
+assert_contains "$dl_call" '"--save-file"' "must pass --save-file to capture new track metadata"
+[ ! -f "$INC_DIR/Mock Artist - Track t1.mp3" ] || { echo "FAIL: removed track t1 should be deleted" >&2; exit 1; }
+[ -f "$INC_DIR/Mock Artist - Track t2.mp3" ] || { echo "FAIL: kept track t2 should remain" >&2; exit 1; }
+saved_urls="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(",".join(s["url"] for s in d["songs"]))' "$INC_SYNC")"
+assert_eq "https://open.spotify.com/track/t2,https://open.spotify.com/track/t3" "$saved_urls" "sync file must contain kept + added tracks"
+
+echo "17. Incremental sync: --sync-without-deleting keeps removed local file..."
+touch "$INC_DIR/Mock Artist - Track t3.mp3"
+export MOCK_PLAYLIST_JSON='[{"url":"https://open.spotify.com/track/t3"}]'
+: >"$MOCK_LOG"
+PYTHONPATH="$MOCK_PY" "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" "$INC_SLUG" -- --sync-without-deleting >/dev/null
+assert_eq "0" "$(wc -l <"$MOCK_LOG")" "removal-only update must not invoke spotdl"
+[ -f "$INC_DIR/Mock Artist - Track t2.mp3" ] || { echo "FAIL: --sync-without-deleting must keep t2 audio file" >&2; exit 1; }
+
+echo "18. --full-sync and {list-position} template fall back to spotdl sync..."
+: >"$MOCK_LOG"
+PYTHONPATH="$MOCK_PY" "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" --full-sync "$INC_SLUG" >/dev/null
+full_call="$(cat "$MOCK_LOG")"
+assert_contains "$full_call" '"sync"' "--full-sync must invoke spotdl sync"
+
+: >"$MOCK_LOG"
+PYTHONPATH="$MOCK_PY" "$TARGET" -d "$DEST_DIR" --venv "$MOCK_VENV" --template "{list-position} - {title}.{output-ext}" "$INC_SLUG" >/dev/null
+tmpl_call="$(cat "$MOCK_LOG")"
+assert_contains "$tmpl_call" '"sync"' "{list-position} template must fall back to spotdl sync"
 
 echo "All tests passed!"
